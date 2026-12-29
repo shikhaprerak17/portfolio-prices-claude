@@ -118,9 +118,11 @@ def amfi():
     for url in ("https://www.amfiindia.com/spages/NAVAll.txt",
                 "https://portal.amfiindia.com/spages/NAVAll.txt"):
         try:
-            latest, mf, isin = parse_amfi(get(url).text)
+            txt = get(url).text
+            latest, mf, isin = parse_amfi(txt)
             if len(mf) > 5000:
                 return {"date": latest, "mf": mf, "isin": isin}
+            errs.append("%s: parsed %d schemes from %d chars, starts %r" % (url, len(mf), len(txt), txt[:120]))
         except Exception as ex:  # noqa
             errs.append(str(ex)[:100])
     raise RuntimeError("AMFI NAV file not available: %s" % errs[-2:])
@@ -128,39 +130,41 @@ def amfi():
 
 # ---------------------------------------------------------------- NPS NAVs
 def parse_nps(text):
-    """NPS Trust / CRA NAV file: comma separated, date, scheme id, scheme name, NAV."""
-    out, date = {}, ""
-    for line in text.splitlines():
-        p = [x.strip() for x in line.split(",")]
-        if len(p) < 4:
+    """NPS Trust NAV report: tab separated with SCHEME NAME, SCHEME ID, DATE OF NAV, NAV VALUE."""
+    rd = csv.reader(io.StringIO(text), delimiter="\t")
+    out, date, ix = {}, "", None
+    for row in rd:
+        cells = [c.strip().strip('"') for c in row]
+        up = [c.upper() for c in cells]
+        if ix is None:
+            if "SCHEME ID" in up and "NAV VALUE" in up:
+                ix = {h: i for i, h in enumerate(up)}
             continue
-        nav = num(p[-1])
-        if nav is None or nav <= 0:
+        if len(cells) <= max(ix["SCHEME ID"], ix["NAV VALUE"]):
             continue
-        sid = p[1] if len(p) >= 4 else ""
-        name = p[2] if len(p) >= 4 else ""
-        if not sid:
+        nav = num(cells[ix["NAV VALUE"]])
+        sid = cells[ix["SCHEME ID"]]
+        if nav is None or nav <= 0 or not sid:
             continue
-        out[sid] = [nav, name]
-        if re.fullmatch(r"\d{8}", p[0]):
-            date = max(date, "%s-%s-%s" % (p[0][4:], p[0][2:4], p[0][:2]))
+        name = cells[ix["SCHEME NAME"]] if "SCHEME NAME" in ix else ""
+        d = cells[ix["DATE OF NAV"]] if "DATE OF NAV" in ix else ""
+        out[sid.upper()] = [nav, name, d]
+        date = max(date, d[:10])
     return date, out
 
 
 def nps():
     errs = []
-    for back in range(0, 6):
-        d = NOW.date() - dt.timedelta(days=back)
-        stamp = d.strftime("%d%m%Y")
-        for url in ("https://npscra.nsdl.co.in/download/NAV_File_%s.out" % stamp,
-                    "https://npstrust.org.in/sites/default/files/NAV_File_%s.out" % stamp):
-            try:
-                date, out = parse_nps(get(url, tries=2).text)
-                if len(out) > 20:
-                    return {"date": date or d.isoformat(), "nav": out}
-            except Exception as ex:  # noqa
-                errs.append(str(ex)[:100])
-    raise RuntimeError("NPS NAV file not found: %s" % errs[-2:])
+    for url in ("https://npstrust.org.in/nav-report-excel",):
+        try:
+            r = get(url, tries=3)
+            date, out = parse_nps(r.content.decode("utf-8", "replace"))
+            if len(out) > 20:
+                return {"date": date, "nav": out}
+            errs.append("%s: parsed %d schemes, starts %r" % (url, len(out), r.text[:150]))
+        except Exception as ex:  # noqa
+            errs.append(str(ex)[:150])
+    raise RuntimeError("NPS NAV report not available: %s" % errs[-2:])
 
 
 # ---------------------------------------------------------------- foreign stocks and FX
