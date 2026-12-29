@@ -1,0 +1,42 @@
+name: Update prices
+
+on:
+  schedule:
+    - cron: "25 18 * * *"   # 18:25 UTC = 23:55 IST, every day (the month-end run adds EPF/PPF rates)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-prices
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      # start from the last published prices so a failing source keeps its previous values
+      - name: Get previous prices
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/data/prices.json" -o prices.json || echo "no previous prices yet"
+      - name: Fetch
+        run: python fetch_prices.py
+      # publish prices.json alone on a one-commit branch so the repository never grows
+      - name: Publish to data branch
+        run: |
+          mkdir -p /tmp/pub && cp prices.json /tmp/pub/ && cd /tmp/pub
+          git init -q -b data
+          git config user.name "price-bot"
+          git config user.email "price-bot@users.noreply.github.com"
+          git add prices.json
+          git commit -qm "prices $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
