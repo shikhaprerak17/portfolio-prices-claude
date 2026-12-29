@@ -91,20 +91,34 @@ def nse():
 
 # ---------------------------------------------------------------- AMFI mutual fund NAVs
 def parse_amfi(text):
+    """Header driven, so it copes with columns being added (e.g. Plan, Option)."""
     mf, isin = {}, {}
     latest = ""
+    ix = None
     for line in text.splitlines():
-        p = line.split(";")
-        if len(p) < 6 or not p[0].strip().isdigit():
+        p = [c.strip() for c in line.split(";")]
+        if p and p[0].lower().startswith("scheme code"):
+            ix = {h.lower(): i for i, h in enumerate(p)}
             continue
-        nav = num(p[4])
+        if ix is None or len(p) < 6 or not p[0].isdigit():
+            continue
+        try:
+            i_nav = next(i for h, i in ix.items() if h.startswith("net asset value"))
+            i_dt = ix["date"]
+        except (StopIteration, KeyError):
+            continue
+        if len(p) <= max(i_nav, i_dt):
+            continue
+        nav = num(p[i_nav])
         if nav is None:
             continue
-        code, d = p[0].strip(), p[5].strip()
+        code, d = p[0], p[i_dt]
         mf[code] = [nav, d]
-        for k in (p[1].strip(), p[2].strip()):
-            if k and k != "-":
-                isin[k] = code
+        for h, i in ix.items():
+            if h.startswith("isin") and i < len(p):
+                k = p[i]
+                if k and k != "-":
+                    isin[k] = code
         try:
             dd = dt.datetime.strptime(d, "%d-%b-%Y").date().isoformat()
             latest = max(latest, dd)
